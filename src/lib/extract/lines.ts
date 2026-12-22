@@ -20,7 +20,7 @@ export function toLine(input: string | Segment[]): Line {
   const chars: string[] = [];
   const em: boolean[] = [];
   for (const s of segments)
-    for (const ch of s.text) {
+    for (const ch of s.text.replace(/[\uFB00-\uFB06]/g, (c) => c.normalize("NFKC"))) {
       if (INVISIBLE.test(ch)) continue;
       // Keep one array slot per UTF-16 unit so indexes match string indexes.
       for (let u = 0; u < ch.length; u++) {

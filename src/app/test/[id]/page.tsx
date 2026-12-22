@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, BookmarkSimple, SignOut, SquaresFour, Timer as T
 import { useLiveQuery } from "dexie-react-hooks";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Flow } from "@/components/flow";
 import { OptionFace, type OptionState } from "@/components/option-row";
 import { Button, Card, cx, IconButton, Missing, plural, Sheet, Skeleton } from "@/components/ui";
@@ -14,17 +14,47 @@ import { clock } from "@/lib/start";
 export default function TestPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
-  const test = useLiveQuery(async () => (await db.tests.get(id)) ?? null, [id]);
-  const done = test?.status === "done";
+  // Read the test once. After that the screen leads and the saved copy follows, so a tap never waits for storage.
+  const [test, setTest] = useState<Test | null>();
+  useEffect(() => {
+    let gone = false;
+    void db.tests.get(id).then((t) => !gone && setTest(t ?? null));
+    return () => {
+      gone = true;
+    };
+  }, [id]);
+  // Only looks at the list of finished tests, so saving an answer does not wake it.
+  const done = useLiveQuery(async () => (await db.tests.where("status").equals("done").primaryKeys()).includes(id), [id]);
   useEffect(() => {
     if (done) router.replace(`/result/${id}`);
   }, [done, id, router]);
   if (test === null) return <Missing what="test" />;
   if (!test || done) return <Skeleton />;
-  return <Runner test={test} />;
+  return <Runner key={id} saved={test} />;
 }
 
-function Runner({ test }: { test: Test }) {
+const WIDE = "(min-width: 1024px)";
+const useWide = () =>
+  useSyncExternalStore(
+    (on) => {
+      const m = matchMedia(WIDE);
+      m.addEventListener("change", on);
+      return () => m.removeEventListener("change", on);
+    },
+    () => matchMedia(WIDE).matches,
+    () => false,
+  );
+
+function Runner({ saved }: { saved: Test }) {
+  const [test, setTest] = useState(saved);
+  const latest = useRef(saved);
+  const wide = useWide();
+  // The pond slows down and the cards stop blurring it while a test runs.
+  useEffect(() => {
+    document.documentElement.dataset.calm = "on";
+    return () => void delete document.documentElement.dataset.calm;
+  }, []);
+
   const router = useRouter();
   const reduce = useReducedMotion();
   const { items, current, config } = test;
@@ -36,34 +66,44 @@ function Runner({ test }: { test: Test }) {
   const [sheet, setSheet] = useState<"none" | "map" | "submit" | "leave">("none");
   const answered = items.filter((i) => i.given.length).length;
 
-  const patch = useCallback((fn: (t: Test) => void) => db.tests.where("id").equals(test.id).modify((t) => void (t.status === "running" && fn(t))), [test.id]);
+  /** Shows the change at once, then saves the same change. fn runs twice, so it must not read the clock. */
+  const patch = useCallback((fn: (t: Test) => void) => {
+    const next = { ...latest.current, items: latest.current.items.map((i) => ({ ...i })) };
+    fn(next);
+    latest.current = next;
+    setTest(next);
+    void db.tests.where("id").equals(next.id).modify((t) => void (t.status === "running" && fn(t)));
+  }, []);
   const patchItem = (fn: (i: TestItem) => void) => patch((t) => fn(t.items[current]));
 
   const go = useCallback(
     (to: number) => {
-      if (to < 0 || to >= items.length || to === current) return;
-      setDir(to > current ? 1 : -1);
+      const { current: from, items: all } = latest.current;
+      if (to < 0 || to >= all.length || to === from) return;
+      const now = Date.now();
+      setDir(to > from ? 1 : -1);
       window.scrollTo({ top: 0 });
-      void patch((t) => {
+      patch((t) => {
         t.current = to;
         t.items[to].seen = true;
-        if (t.config.timer.kind === "each") t.itemEndsAt = Date.now() + t.config.timer.seconds * 1000;
+        if (t.config.timer.kind === "each") t.itemEndsAt = now + t.config.timer.seconds * 1000;
       });
     },
-    [current, items.length, patch],
+    [patch],
   );
   const submit = useCallback((timedOut = false) => finishTest(test.id, Date.now(), timedOut), [test.id]);
 
   const choose = (i: number) => {
     if (item.checked) return;
-    void patchItem((x) => {
+    patch((t) => {
+      const x = t.items[current];
+      if (x.checked) return;
       if (x.answer.length > 1) x.given = x.given.includes(i) ? x.given.filter((g) => g !== i) : [...x.given, i];
       else if (practice) {
         x.given = [i];
         x.checked = true;
+        delete t.itemEndsAt;
       } else x.given = x.given[0] === i ? [] : [i]; // tap again to clear
-    }).then(() => {
-      if (practice && item.answer.length === 1 && each) void patch((t) => void delete t.itemEndsAt);
     });
   };
   const check = () =>
@@ -75,7 +115,7 @@ function Runner({ test }: { test: Test }) {
   const onTime = useCallback(() => {
     if (!each) return void submit(true);
     if (practice)
-      return void patch((t) => {
+      return patch((t) => {
         t.items[t.current].checked = true;
         delete t.itemEndsAt;
       });
@@ -96,7 +136,7 @@ function Runner({ test }: { test: Test }) {
       if (i >= 0 && i < item.options.length) choose(i);
       else if (k === "arrowright") next();
       else if (k === "arrowleft" && !each) go(current - 1);
-      else if (k === "m") void patchItem((x) => void (x.marked = !x.marked));
+      else if (k === "m") patchItem((x) => void (x.marked = !x.marked));
       else return;
       e.preventDefault();
     };
@@ -107,7 +147,14 @@ function Runner({ test }: { test: Test }) {
     return () => window.removeEventListener("keydown", on);
   }, []);
 
-  const map = <Palette test={test} onPick={(i) => (setSheet("none"), go(i))} />;
+  const jump = useCallback(
+    (i: number) => {
+      setSheet("none");
+      go(i);
+    },
+    [go],
+  );
+  const map = <Palette test={test} onPick={jump} />;
   const slide = reduce ? 0 : 56;
 
   return (
@@ -151,7 +198,7 @@ function Runner({ test }: { test: Test }) {
       <aside className="hidden pt-5 lg:block">
         <Card className="sticky top-5 p-5">
           <h2 className="mb-4 text-lg">All questions</h2>
-          {map}
+          {wide && map}
           <Button className="mt-5 w-full" onClick={() => setSheet("submit")}>
             Submit test
           </Button>
@@ -300,21 +347,25 @@ function Progress({ test }: { test: Test }) {
   );
 }
 
+/** Memoised: an answer changes one cell, not all of them. */
+const Cell = memo(function Cell({ i, dot, marked, here, locked, onPick }: { i: number; dot: Dot; marked: boolean; here: boolean; locked: boolean; onPick: (i: number) => void }) {
+  return (
+    <button type="button" disabled={locked} onClick={() => onPick(i)} aria-current={here ? "step" : undefined} aria-label={`Question ${i + 1}, ${DOT_NAME[dot].toLowerCase()}${marked ? ", marked" : ""}`} className={cx("press relative grid h-11 place-items-center rounded-[10px] text-[15px] font-medium tabular-nums", DOT[dot], here && "outline-2 outline-offset-1 outline-ink")}>
+      {i + 1}
+      {marked && <BookmarkSimple size={14} weight="fill" className="absolute -top-1 right-0.5 text-warn" aria-hidden />}
+    </button>
+  );
+});
+
 function Palette({ test, onPick }: { test: Test; onPick: (i: number) => void }) {
   const locked = test.config.timer.kind === "each";
   const used = new Set(test.items.map(dotOf));
   return (
     <>
       <div className="grid max-h-[46dvh] grid-cols-[repeat(auto-fill,minmax(44px,1fr))] gap-2 overflow-y-auto p-1">
-        {test.items.map((it, i) => {
-          const d = dotOf(it);
-          return (
-            <button key={i} type="button" disabled={locked} onClick={() => onPick(i)} aria-current={i === test.current ? "step" : undefined} aria-label={`Question ${i + 1}, ${DOT_NAME[d].toLowerCase()}${it.marked ? ", marked" : ""}`} className={cx("press relative grid h-11 place-items-center rounded-[10px] text-[15px] font-medium tabular-nums", DOT[d], i === test.current && "outline-2 outline-offset-1 outline-ink")}>
-              {i + 1}
-              {it.marked && <BookmarkSimple size={14} weight="fill" className="absolute -top-1 right-0.5 text-warn" aria-hidden />}
-            </button>
-          );
-        })}
+        {test.items.map((it, i) => (
+          <Cell key={i} i={i} dot={dotOf(it)} marked={!!it.marked} here={i === test.current} locked={locked} onPick={onPick} />
+        ))}
       </div>
       <ul className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-[13px] text-ink2">
         {(["correct", "incorrect", "answered", "seen", "new"] as Dot[]).filter((d) => used.has(d)).map((d) => (

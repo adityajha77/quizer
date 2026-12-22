@@ -9,6 +9,7 @@ The owner chose brutalist glass over a living koi pond: frosted cards with hard 
 - Keep the light water clearly blue: thin sunlight lines, no white patches, fish in full colour
 - Tap a fish: it bolts, then swims back to where it was. Taps on controls never count
 - Speed comes first. `run.ts` watches the real frame time and steps down: fewer pixels, half the frames, then cards without blur (`data-glass="solid"`)
+- While a test runs (`data-calm` on the page), the pond draws 30 pictures a second and cards are nearly solid with no blur, so the device is free for the card being answered
 - The fish can be paused from the top bar, and hold still for people who ask for reduced motion
 
 ## Glass and edges

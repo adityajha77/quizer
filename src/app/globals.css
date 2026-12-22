@@ -106,6 +106,8 @@ button:not(:disabled), [role="radio"]:not(:disabled) { cursor: pointer; }
 .glass-strong { background: var(--glass-strong); }
 /* Set by the pond when the device cannot keep up with live blur. */
 [data-glass="solid"] :is(.glass, .glass-strong) { background: var(--glass-solid); backdrop-filter: none; }
+/* While a test runs, cards are nearly solid and do not blur the pond, which leaves the device free for the card itself. */
+[data-calm] :is(.glass, .glass-strong) { background: color-mix(in srgb, var(--glass-solid) 93%, transparent); backdrop-filter: none; }
 @media (prefers-reduced-transparency: reduce) { .glass, .glass-strong { background: var(--glass-solid); backdrop-filter: none; } }
 
 @keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }

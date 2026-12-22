@@ -1,5 +1,6 @@
 import type { Extraction, ParsedQuestion } from "../types";
 import { same } from "./answers";
+import { mendWords } from "./mend";
 import { cut, toLine, type Line } from "./lines";
 import { parseTable, role } from "./parse-table";
 import { parseLines } from "./parse-text";
@@ -33,6 +34,16 @@ export function extractFromBlocks(blocks: Block[]): Extraction {
     } else buffer.push(...tableLines(b.rows, b.styled), toLine(""));
   }
   flush();
+  // All text at once: what one question shows about the file helps with the others.
+  const fixed = mendWords(questions.flatMap((q) => [q.text, ...q.options, q.explanation ?? ""]));
+  let i = 0;
+  for (const q of questions) {
+    q.text = fixed[i++];
+    q.options = q.options.map(() => fixed[i++]);
+    const why = fixed[i++];
+    if (q.explanation) q.explanation = why;
+    if ([q.text, ...q.options].some((t) => t.includes("\uFFFD")) && !q.flags.includes("reworded")) q.flags.push("reworded");
+  }
   return { questions, leftover };
 }
 

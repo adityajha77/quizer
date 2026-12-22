@@ -27,7 +27,7 @@ export function runPond(canvas: HTMLCanvasElement): () => void {
   if (!paint) return () => {}; // no WebGL2: the plain light blue page stays
 
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
-  let level = 0, frame = 0, raf = 0, last = 0, side = 1, lost = false;
+  let level = 0, calls = 0, raf = 0, last = 0, side = 1, lost = false;
   let gaps: number[] = [];
   const dark = () => root.dataset.theme === "dark";
   const still = () => calm.matches || fishPaused();
@@ -42,13 +42,17 @@ export function runPond(canvas: HTMLCanvasElement): () => void {
   const loop = (now: number) => {
     raf = requestAnimationFrame(loop);
     const gap = now - last;
-    if (++frame % LEVELS[level].skip) return;
+    calls++;
+    // At most 60 pictures a second, even on a faster screen, and 30 while a test runs or the device is slow.
+    if (gap < (LEVELS[level].skip > 1 || root.dataset.calm ? 30 : 15)) return;
+    const each = gap / calls;
+    calls = 0;
     last = now;
     school.step(Math.min(gap / 1000, 0.05));
     paint?.draw(dark());
 
     // Watch the real frame time. If the middle one is slow, step down and never go back up.
-    if (gap < 250) gaps.push(gap / LEVELS[level].skip);
+    if (gap < 250) gaps.push(each);
     if (gaps.length < 60) return;
     const middle = gaps.sort((a, b) => a - b)[30];
     gaps = [];
@@ -66,6 +70,7 @@ export function runPond(canvas: HTMLCanvasElement): () => void {
     if (still()) return paint?.draw(dark());
     last = performance.now();
     gaps = [];
+    calls = 0;
     raf = requestAnimationFrame(loop);
   };
 

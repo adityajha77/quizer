@@ -33,6 +33,7 @@ Commands:
 
 ## Where things are
 - `src/lib/extract/`: file to lines (`readers/`), then `parse-text.ts` or `parse-table.ts`, answers in `answers.ts` and `answer-key.ts`, joined in `pipeline.ts`
+- `src/lib/extract/mend.ts`: puts back "fi", "fl", "ff" and "Th" where a PDF lost them. It must never change a real word
 - `src/lib/pond/`: the fish behind every page. It must never slow the page down
 - `src/lib/quiz/engine.ts`: random pick, option shuffle, scoring, timer, mistakes. Pure functions
 - `src/lib/db.ts`: everything saved in the browser, plus backup and restore

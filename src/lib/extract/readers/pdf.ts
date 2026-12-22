@@ -1,5 +1,6 @@
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { toLine, type Line, type Segment } from "../lines";
+import { markFor, mendBreaks, mendMarks, UNREADABLE } from "../mend";
 import type { Block } from "../pipeline";
 
 interface Piece {
@@ -25,9 +26,10 @@ export interface PdfText {
 export async function readPdfDocument(doc: PDFDocumentProxy, ops: Record<string, number>, onPage?: (n: number, of: number) => void): Promise<PdfText> {
   const pages: { rows: Row[]; height: number }[] = [];
   const scannedPages: number[] = [];
+  const shapes = new Map<string, string>(); // characters the file gives no letters for
   for (let n = 1; n <= doc.numPages; n++) {
     const page = await doc.getPage(n);
-    const { pieces, height } = await readPage(page, ops);
+    const { pieces, height } = await readPage(page, ops, shapes);
     if (pieces.reduce((c, p) => c + p.text.trim().length, 0) < 12) scannedPages.push(n);
     pages.push({ height, rows: columns(pieces).flatMap(toRows) });
     page.cleanup();
@@ -35,21 +37,27 @@ export async function readPdfDocument(doc: PDFDocumentProxy, ops: Record<string,
   }
   const repeated = repeatedRows(pages);
   const lines: Line[] = [];
-  for (const p of pages)
+  const full = new Set<number>(); // lines that run to the right edge of the text
+  for (const p of pages) {
+    const right = Math.max(...p.rows.map(rowEnd));
     p.rows.forEach((row, i) => {
       if (repeated.has(rowKey(row, p.height))) return;
       const prev = p.rows[i - 1];
       if (prev && prev.y - row.y > Math.max(prev.size, row.size) * 2.1) lines.push(toLine(""));
+      if (rowEnd(row) > right - row.size * 1.5) full.add(lines.length);
       lines.push(rowLine(row));
     });
-  return { blocks: [{ type: "lines", lines }], scannedPages };
+  }
+  return { blocks: [{ type: "lines", lines: mendBreaks(mendMarks(lines), (i) => full.has(i)) }], scannedPages };
 }
 
-async function readPage(page: PDFPageProxy, ops: Record<string, number>) {
+const rowEnd = (r: Row) => Math.max(...r.pieces.map((p) => p.x + p.w));
+
+async function readPage(page: PDFPageProxy, ops: Record<string, number>, shapes: Map<string, string>) {
   const viewport = page.getViewport({ scale: 1 });
   const content = await page.getTextContent();
   const bold = new Map<string, boolean>();
-  let colours: { text: string; colour: string[]; main: string } | null = null;
+  let colours: ReturnType<typeof colourStream> | null = null;
   try {
     const list = await page.getOperatorList();
     colours = colourStream(list, ops);
@@ -76,15 +84,20 @@ async function readPage(page: PDFPageProxy, ops: Record<string, number>) {
     const [a, b, , d, x, y] = item.transform as number[];
     if (Math.abs(b) > Math.abs(a)) continue; // sideways watermark text
     let coloured = false;
+    let text = item.str;
     const bare = item.str.replace(/\s/g, "");
     if (colours && bare) {
       const hit = colours.text.indexOf(bare, at);
       if (hit >= 0 && hit - at < 400) {
         coloured = colours.colour[hit] !== colours.main && colours.colour[hit + bare.length - 1] !== colours.main;
         at = hit + bare.length;
+        const { glyph } = colours;
+        let k = hit - 1;
+        if (UNREADABLE.test(text)) text = text.replace(/\S/g, (c) => (k++, UNREADABLE.test(c) ? markFor(shapes, glyph.get(k) ?? "?") : c));
       }
     }
-    pieces.push({ text: item.str, x, y, w: item.width, size: Math.abs(d) || item.height || 10, em: isBold(item.fontName) || coloured });
+    if (UNREADABLE.test(text)) text = text.replace(new RegExp(UNREADABLE, "g"), markFor(shapes, "?"));
+    pieces.push({ text, x, y, w: item.width, size: Math.abs(d) || item.height || 10, em: isBold(item.fontName) || coloured });
   }
   return { pieces, height: viewport.height };
 }
@@ -96,14 +109,18 @@ function colourStream(list: { fnArray: number[]; argsArray: unknown[] }, OPS: Re
   let text = "";
   const colours: string[] = [];
   const count = new Map<string, number>();
+  const glyph = new Map<number, string>(); // which shape was drawn where no letter is known
+  let font = "";
   list.fnArray.forEach((fn, i) => {
     const args = list.argsArray[i] as unknown[];
     if (fn === OPS.save) stack.push(colour);
     else if (fn === OPS.restore) colour = stack.pop() ?? colour;
     else if (fn === OPS.setFillRGBColor) colour = args.length >= 3 ? args.join(",") : String(args[0]);
+    else if (fn === OPS.setFont) font = String(args[0]);
     else if (fn === OPS.showText)
-      for (const g of (args[0] ?? []) as ({ unicode?: string } | number)[]) {
+      for (const g of (args[0] ?? []) as ({ unicode?: string; originalCharCode?: number } | number)[]) {
         if (typeof g !== "object" || !g?.unicode) continue;
+        if (UNREADABLE.test(g.unicode)) glyph.set(text.length, `${font}:${g.originalCharCode}`);
         for (const ch of g.unicode.replace(/\s/g, "")) {
           for (let u = 0; u < ch.length; u++) colours.push(colour);
           text += ch;
@@ -112,7 +129,7 @@ function colourStream(list: { fnArray: number[]; argsArray: unknown[] }, OPS: Re
       }
   });
   const main = [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? colour;
-  return { text, colour: colours, main };
+  return { text, colour: colours, main, glyph };
 }
 
 /** Splits a page set in two columns, reading the left one first. */

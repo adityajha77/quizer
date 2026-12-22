@@ -51,7 +51,27 @@ export function toLine(input: string | Segment[]): Line {
     }
     i = j;
   }
-  return { text: outText.join(""), em: outEm };
+  const line = { text: outText.join(""), em: outEm };
+  return typeof input === "string" ? line : literalBold(line);
+}
+
+/** Word files sometimes hold copied Markdown, with the ** marks left in as plain text. */
+function literalBold(line: Line): Line {
+  if (!line.text.includes("**")) return line;
+  const em = [...line.em];
+  const cuts: [number, number][] = [];
+  for (const m of line.text.matchAll(/\*\*(?=[^\s*])([^*]+)\*\*/g)) {
+    em.fill(true, m.index, m.index + m[0].length);
+    cuts.push([m.index, m.index + 2], [m.index + m[0].length - 2, m.index + m[0].length]);
+  }
+  return cut({ text: line.text, em }, cuts);
+}
+
+/** Removes pieces of a line and keeps the marks of the rest in step. */
+export function cut(line: Line, cuts: [number, number][]): Line {
+  if (!cuts.length) return line;
+  const keep = (_: unknown, i: number) => !cuts.some(([a, b]) => i >= a && i < b);
+  return { text: line.text.split("").filter(keep).join(""), em: line.em.filter(keep) };
 }
 
 function splitMarkdownBold(text: string): Segment[] {

@@ -5,6 +5,14 @@ const BLOCK = /^(?:p|div|h[1-6]|section|article|header|footer|main|blockquote|pr
 const BOLD = /^(?:strong|b|mark)$/;
 const LETTERS = "ABCDEF";
 
+/** An underlined gap is a blank to fill in: "The ____ package". */
+function blank(el: Element): string | null {
+  const t = el.textContent ?? "";
+  if (el.tagName.toLowerCase() !== "u" || t.trim() || !/\t|[\s\u00a0]{3}/.test(t)) return null;
+  return /^[.,;:?!)]/.test(el.nextSibling?.textContent ?? "") ? " ________" : " ________ ";
+}
+const isStrong = (el: Element) => BOLD.test(el.tagName.toLowerCase()) || /font-weight:\s*(?:bold|[6-9]00)|background(?:-color)?:\s*(?!transparent|white|#fff)/i.test(el.getAttribute("style") ?? "");
+
 /** Word files (through mammoth) and web pages. Takes a parsed document so tests can pass their own. */
 export function readHtml(root: Element): Block[] {
   const blocks: Block[] = [];
@@ -30,7 +38,8 @@ export function readHtml(root: Element): Block[] {
       endLine();
       blocks.push({ type: "lines", lines });
       lines = [];
-      blocks.push({ type: "table", rows: tableRows(el) });
+      const styled = [...el.querySelectorAll("tr")].map((tr) => [...tr.children].map(cellLines));
+      blocks.push({ type: "table", rows: styled.map((r) => r.map((c) => c.map((l) => l.text).join("\n").trim())), styled });
       return;
     }
     if (tag === "ol" || tag === "ul") {
@@ -53,7 +62,9 @@ export function readHtml(root: Element): Block[] {
     }
     const block = BLOCK.test(tag);
     if (block) endLine();
-    const strong = em || BOLD.test(tag) || /font-weight:\s*(?:bold|[6-9]00)|background(?:-color)?:\s*(?!transparent|white|#fff)/i.test(el.getAttribute("style") ?? "");
+    const gap = blank(el);
+    if (gap) return void segs.push({ text: gap, em });
+    const strong = em || isStrong(el);
     el.childNodes.forEach((c) => walk(c, strong, depth));
     if (block) endLine();
   };
@@ -63,11 +74,28 @@ export function readHtml(root: Element): Block[] {
   return blocks.filter((b) => (b.type === "lines" ? b.lines.length : b.rows.length));
 }
 
-function tableRows(table: Element): string[][] {
-  return [...table.querySelectorAll("tr")].map((tr) =>
-    [...tr.children].map((td) => {
-      const parts = [...td.querySelectorAll("p, li")].map((p) => p.textContent ?? "");
-      return (parts.length > 1 ? parts.join("\n") : (td.textContent ?? "")).trim();
-    }),
-  );
+/** The text of one table cell, line by line. */
+function cellLines(cell: Element): Line[] {
+  const lines: Line[] = [];
+  let segs: Segment[] = [];
+  const end = () => {
+    if (segs.some((s) => s.text.trim())) lines.push(toLine(segs));
+    segs = [];
+  };
+  const walk = (node: Node, em: boolean) => {
+    if (node.nodeType === 3) return void segs.push({ text: (node.nodeValue ?? "").replace(/[\r\n]+/g, " "), em });
+    if (node.nodeType !== 1) return;
+    const el = node as Element;
+    const tag = el.tagName.toLowerCase();
+    if (tag === "br") return end();
+    const gap = blank(el);
+    if (gap) return void segs.push({ text: gap, em });
+    const block = BLOCK.test(tag) || /^(?:li|tr)$/.test(tag);
+    if (block) end();
+    el.childNodes.forEach((c) => walk(c, em || isStrong(el)));
+    if (block) end();
+  };
+  cell.childNodes.forEach((c) => walk(c, isStrong(cell)));
+  end();
+  return lines;
 }

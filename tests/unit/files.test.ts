@@ -179,6 +179,57 @@ describe("PDF", () => {
   });
 });
 
+describe("answers marked by looks", () => {
+  const cell = (...runs: TextRun[]) => new TableCell({ children: [new Paragraph({ children: runs })] });
+  const word = async (children: (Paragraph | Table)[]) => brief(await read(new Uint8Array(await Packer.toBuffer(new Document({ sections: [{ children }] }))), "a.docx"));
+  const grid = (mark: (text: string) => TextRun) => {
+    const row = (...c: TextRun[]) => new TableRow({ children: c.map((r) => cell(r)) });
+    const t = (text: string) => new TextRun(text);
+    return new Table({
+      rows: [
+        new TableRow({ children: [cell(new TextRun({ text: "1.", bold: true })), cell(new TextRun({ text: "The ", bold: true }), new TextRun({ text: "\t", underline: {} }), new TextRun({ text: "package holds the collection classes.", bold: true }))] }),
+        row(t(""), t("A)"), t("java.net"), t("B)"), mark("java.util")),
+        row(t(""), t("C)"), t("java.org"), t("D)"), t("java.com")),
+        new TableRow({ children: [cell(t("2.")), cell(new TextRun({ text: "Which city is the capital of India?", bold: true }))] }),
+        row(t(""), t("A)"), t("Mumbai"), t("B)"), t("Kolkata")),
+        row(t(""), t("C)"), t("Chennai"), t("D)"), mark("New Delhi")),
+      ],
+    });
+  };
+  const want = [
+    ["The ________ package holds the collection classes.", ["java.net", "java.util", "java.org", "java.com"], "B"],
+    ["Which city is the capital of India?", CITY, "D"],
+  ];
+  it("bold, highlighted, coloured or shaded options in a Word table, and underlined blanks", async () => {
+    expect(await word([grid((text) => new TextRun({ text, bold: true }))])).toEqual(want);
+    expect(await word([grid((text) => new TextRun({ text, highlight: "yellow" }))])).toEqual(want);
+    expect(await word([grid((text) => new TextRun({ text, color: "FF0000" }))])).toEqual(want);
+    expect(await word([grid((text) => new TextRun({ text, shading: { fill: "FFFF00" } }))])).toEqual(want);
+  });
+  it("every option in bold is not an answer", async () => {
+    const paras = ["1. Which one?", "A) one", "B) two"].map((text) => new Paragraph({ children: [new TextRun({ text, bold: true })] }));
+    expect(await word(paras)).toEqual([["Which one?", ["one", "two"], ""]]);
+  });
+  it("bulleted labels two to a line, with leftover ** marks", async () => {
+    const row = (...c: string[]) => new TableRow({ children: c.map((x) => cell(new TextRun(x))) });
+    const rows = [["1. What is data?"], ["   - A) Facts used to learn", "   - B) Raw parts"], ["   - C) A result", "D) A language"], ["-"], ["   **Correct Answer:** D"], ["2. **Who learns?**"], ["- A) The model", "- B) The desk"], ["- **Correct Option:** A"]];
+    expect(await word([new Table({ rows: rows.map((r) => row(...r)) })])).toEqual([
+      ["What is data?", ["Facts used to learn", "Raw parts", "A result", "A language"], "D"],
+      ["Who learns?", ["The model", "The desk"], "A"],
+    ]);
+  });
+  it("Excel cells filled with a colour", async () => {
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([["Question", "A", "B", "C", "D"], ["Capital of India?", ...CITY], ["Largest city?", ...CITY]]), "S");
+    const zip = await JSZip.loadAsync(XLSX.write(book, { type: "array", bookType: "xlsx" }));
+    const styles = await zip.file("xl/styles.xml")!.async("string");
+    zip.file("xl/styles.xml", styles.replace(/<fills[\s\S]*?<\/fills>/, '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills>').replace(/<cellXfs[\s\S]*?<\/cellXfs>/, '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/></cellXfs>'));
+    const path = "xl/worksheets/sheet1.xml";
+    zip.file(path, (await zip.file(path)!.async("string")).replace('r="E2"', 'r="E2" s="1"').replace('r="B3"', 'r="B3" s="1"'));
+    expect(brief(await read(await zip.generateAsync({ type: "uint8array" }), "a.xlsx"))).toEqual([["Capital of India?", CITY, "D"], ["Largest city?", CITY, "A"]]);
+  });
+});
+
 describe("tables", () => {
   const csv = (t: string) => read(new TextEncoder().encode(t), "a.csv");
   it("with a header", async () => {

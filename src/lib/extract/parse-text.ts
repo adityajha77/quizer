@@ -1,7 +1,7 @@
 import type { Extraction, Flag, ParsedQuestion } from "../types";
 import { answerInline, answerLine, explanationLine, labelIndex, resolveAnswer, same } from "./answers";
 import { findKeys, type KeyBlock } from "./answer-key";
-import { clean, isEmphasised, type Line } from "./lines";
+import { clean, cut, isEmphasised, type Line } from "./lines";
 import { markerAt, readSequence, STYLES, styleById, type Marker, type Style } from "./markers";
 
 interface Draft {
@@ -68,6 +68,21 @@ export function parseLines(input: Line[]): Extraction {
   return new TextParser(input).run();
 }
 
+/** "- A) one   - B) two": the dashes are list bullets in front of real labels, so drop them. */
+function plainLabels(input: Line[]): Line[] {
+  const label = "(?=[([]?[A-Fa-f][)\\].:])";
+  const bullet = "[-–—•*·▪●]\\s+";
+  if (input.filter((l) => new RegExp(`^${bullet}${label}`).test(l.text)).length < 2) return input;
+  const inner = new RegExp(`(?<=\\s)${bullet}(?=[([]?[B-Fb-f][)\\]])`, "g");
+  const lead = new RegExp(`^${bullet}(?=[([]?[A-Fa-f][)\\].:]|\\*{0,2}(?:correct|ans|right))`, "i");
+  return input.map((l) => {
+    if (/^[-–—•*·]$/.test(l.text)) return { text: "", em: [] };
+    const first = lead.exec(l.text);
+    if (!first) return l;
+    return cut(l, [[0, first[0].length], ...[...l.text.matchAll(inner)].map((m): [number, number] => [m.index, m.index + m[0].length])]);
+  });
+}
+
 class TextParser {
   lines: Line[];
   drafts: Draft[] = [];
@@ -78,7 +93,7 @@ class TextParser {
   lastBare = 0;
 
   constructor(input: Line[]) {
-    this.lines = input.map((l) => (NOISE.test(l.text) ? { text: "", em: [] } : l));
+    this.lines = plainLabels(input).map((l) => (NOISE.test(l.text) ? { text: "", em: [] } : l));
   }
 
   run(): Extraction {
@@ -264,6 +279,12 @@ class TextParser {
     const d: Draft = { num: n.num, numDelim: n.delim, lines: [], options: [], mode: "body", at: i };
     this.cur = d;
     if (!n.rest) return;
+    // The question itself is a picture, and only its answer is text.
+    const only = n.rest.length < 40 ? answerLine(n.rest.replace(/^[-–•]\s+/, "")) : null;
+    if (only?.raw) {
+      d.answer = only.raw;
+      return;
+    }
     const from = this.lines[i].text.length - n.rest.length;
     const rest: Line = { text: n.rest, em: this.lines[i].em.slice(from) };
     this.addQuestionText(d, rest, i);
@@ -710,7 +731,9 @@ function finish(drafts: Draft[]): ParsedQuestion[] {
     const hit = d.options.filter(pick);
     return hit.length >= 1 && hit.length < d.options.length && hit.length <= Math.max(1, d.options.length / 2) ? hit : [];
   };
-  const emShare = real.filter((d) => oneOf(d, (o) => o.em).length === 1).length / Math.max(1, real.length);
+  // Files put together from several sources may write some answers out and mark others in bold.
+  const unwritten = real.filter((d) => !d.answer && !d.trail && !d.keyAnswer);
+  const emShare = unwritten.filter((d) => oneOf(d, (o) => o.em).length === 1).length / Math.max(1, unwritten.length);
 
   const seen = new Map<string, number>();
   const out: ParsedQuestion[] = [];

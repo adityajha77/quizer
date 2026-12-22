@@ -65,7 +65,7 @@ async function readZip(bytes: Uint8Array): Promise<{ blocks: Block[]; images: nu
   }
   const names = Object.keys(zip.files);
   if (names.some((n) => n.startsWith("xl/")) || (zip.files["content.xml"] && /spreadsheet/.test((await zip.file("mimetype")?.async("string")) ?? ""))) return { blocks: await readSheet(bytes), images: 0 };
-  if (names.includes("word/document.xml")) return { blocks: await readDocx(bytes), images: names.filter((n) => n.startsWith("word/media/")).length };
+  if (names.includes("word/document.xml")) return { blocks: await readDocx(await showColours(zip, bytes)), images: names.filter((n) => n.startsWith("word/media/")).length };
   if (names.some((n) => n.startsWith("ppt/slides/"))) {
     const slides = names.filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a, b) => Number(a.match(/\d+/)![0]) - Number(b.match(/\d+/)![0]));
     const lines: Line[] = [];
@@ -91,6 +91,26 @@ function paragraphs(xml: string, p: string, r: string, t: string): Line[] {
   });
 }
 
+/** Word can colour or shade text without its highlighter. mammoth only passes on highlights, so turn those into one. */
+async function showColours(zip: import("jszip"), bytes: Uint8Array): Promise<Uint8Array> {
+  const path = "word/document.xml";
+  const xml = await zip.file(path)!.async("string");
+  const vivid = (hex: string | undefined) => {
+    if (!hex || !/^[0-9a-f]{6}$/i.test(hex)) return false;
+    const c = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    return Math.max(...c) - Math.min(...c) > 60; // not black, grey or white
+  };
+  const next = xml.replace(/<w:rPr>(?:(?!<\/w:rPr>)[\s\S])*<\/w:rPr>/g, (pr) => {
+    if (pr.includes("<w:highlight")) return pr;
+    const colour = /<w:color [^>]*?w:val="([^"]*)"/.exec(pr)?.[1];
+    const shade = /<w:shd [^>]*?w:fill="([^"]*)"/.exec(pr)?.[1];
+    return vivid(colour) || vivid(shade) ? pr.replace("</w:rPr>", '<w:highlight w:val="yellow"/></w:rPr>') : pr;
+  });
+  if (next === xml) return bytes;
+  zip.file(path, next);
+  return zip.generateAsync({ type: "uint8array" });
+}
+
 async function readDocx(bytes: Uint8Array): Promise<Block[]> {
   const mod = await import("mammoth");
   const mammoth = (mod as unknown as { default?: typeof mod }).default ?? mod;
@@ -98,7 +118,7 @@ async function readDocx(bytes: Uint8Array): Promise<Block[]> {
   // Browsers take arrayBuffer, Node takes buffer (tests).
   const input = { arrayBuffer, ...(typeof process !== "undefined" && process.versions?.node ? { buffer: Buffer.from(bytes) } : {}) };
   const { value } = await mammoth.convertToHtml(input as { arrayBuffer: ArrayBuffer }, {
-    styleMap: ["highlight => mark", "u => em", "br[type='page'] => br"],
+    styleMap: ["highlight => mark", "u => u", "br[type='page'] => br"],
     convertImage: mammoth.images.imgElement(async () => ({ src: "" })),
   });
   return readHtml(new DOMParser().parseFromString(`<!doctype html><html><body>${value}</body></html>`, "text/html").body);
@@ -108,12 +128,23 @@ async function readSheet(bytes: Uint8Array): Promise<Block[]> {
   const XLSX = await import("xlsx");
   let book;
   try {
-    book = XLSX.read(bytes, { type: "array" });
+    book = XLSX.read(bytes, { type: "array", cellStyles: true });
   } catch (e) {
     if (/password|encrypt/i.test(String(e))) throw new ExtractError("password", "This Excel file is locked with a password.", "Open it, remove the password, save it, then upload it again.");
     throw new ExtractError("damaged", "This Excel file could not be opened.", "Save it again as .xlsx or .csv, then upload the new copy.");
   }
-  return book.SheetNames.map((n) => ({ type: "table" as const, rows: XLSX.utils.sheet_to_json<string[]>(book.Sheets[n], { header: 1, raw: false, defval: "" }).map((r) => r.map(String)) })).filter((b) => b.rows.length);
+  return book.SheetNames.map((n) => {
+    const sheet = book.Sheets[n];
+    const rows = XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1, raw: false, defval: "", blankrows: true }).map((r) => r.map(String));
+    const start = sheet["!ref"] ? XLSX.utils.decode_range(sheet["!ref"]).s : { r: 0, c: 0 };
+    // A cell filled with a colour counts as marked, like highlighted text in Word.
+    const filled = (r: number, c: number) => {
+      const s = sheet[XLSX.utils.encode_cell({ r: start.r + r, c: start.c + c })]?.s as { patternType?: string; fgColor?: { rgb?: string } } | undefined;
+      return s?.patternType === "solid" && !/^(?:FF)?FFFFFF$/i.test(s.fgColor?.rgb ?? "");
+    };
+    const styled = rows.map((row, r) => row.map((cell, c) => cell.split(/\r?\n/).map((text) => toLine([{ text, em: filled(r, c) }]))));
+    return { type: "table" as const, rows, styled };
+  }).filter((b) => b.rows.length);
 }
 
 async function readCsv(text: string): Promise<Block[]> {

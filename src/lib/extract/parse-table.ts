@@ -1,6 +1,6 @@
 import type { Flag, ParsedQuestion } from "../types";
 import { labelIndex, resolveAnswer, same } from "./answers";
-import { clean } from "./lines";
+import { clean, isEmphasised, type Line } from "./lines";
 import { markerAt, STYLES } from "./markers";
 
 type Role = "num" | "question" | "option" | "options" | "answer" | "explanation";
@@ -91,11 +91,18 @@ const stripLabel = (cell: string, i: number) => {
 };
 
 /** Returns null when the table does not look like one question per row. */
-export function parseTable(input: string[][]): ParsedQuestion[] | null {
+export function parseTable(input: string[][], styled?: Line[][][]): ParsedQuestion[] | null {
   const rows = input.map((r) => r.map((c) => clean(c ?? "")));
   const layout = fromHeader(rows) ?? fromContent(rows);
   if (!layout) return null;
   const out: ParsedQuestion[] = [];
+  // The one bold, highlighted or coloured option of each row. A whole column in bold says nothing.
+  const marks = rows.map((_, r) => {
+    const on = layout.options.flatMap((c, i) => (r >= layout.start && styled?.[r]?.[c]?.some((l) => l.text) && styled[r][c].every((l) => !l.text || isEmphasised(l, 0, l.text.length)) ? [i] : []));
+    return on.length === 1 ? on[0] : -1;
+  });
+  const used = marks.filter((m) => m >= 0);
+  const marksCount = used.length < 4 || new Set(used).size > 1;
   for (let r = layout.start; r < rows.length; r++) {
     const row = rows[r];
     const text = (row[layout.question] ?? "").replace(/^(?:q(?:uestion)?\.?\s*\d{1,4}\s*[.):\-]?|\d{1,4}\s*[.)](?!\d))\s*/i, "");
@@ -109,7 +116,8 @@ export function parseTable(input: string[][]): ParsedQuestion[] | null {
     const options = slots.map((o) => o.t);
     const rawAnswer = layout.answer === undefined ? "" : (row[layout.answer] ?? "");
     const hit = resolveAnswer(rawAnswer, labelled.map(clean));
-    const answer = hit.answer.map((a) => slots.findIndex((o) => o.i === a)).filter((a) => a >= 0);
+    let answer = hit.answer.map((a) => slots.findIndex((o) => o.i === a)).filter((a) => a >= 0);
+    if (!answer.length && !rawAnswer && marksCount && marks[r] >= 0) answer = [slots.findIndex((o) => o.i === marks[r])].filter((a) => a >= 0);
     const flags: Flag[] = [];
     if (options.length < 2) flags.push("few-options");
     if (!answer.length) flags.push("no-answer");

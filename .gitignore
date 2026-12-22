@@ -1,0 +1,12 @@
+node_modules
+.next
+next-env.d.ts
+*.tsbuildinfo
+.env
+.env.local
+public/vendor
+test-results
+playwright-report
+.DS_Store
+.vercel
+.claude/settings.local.json
